@@ -112,6 +112,18 @@ def _set_session(phone: str, category: str, shelter_type: Optional[str] = None, 
     )
 
 
+def _start_shelter_question(phone: str) -> None:
+    """Remember that this texter was just asked which shelter type they need.
+
+    Without this, a ZIP sent straight after the question (the natural reply,
+    "where's the nearest one?") found no session and fell through to the help
+    text. Until they pick a type, a ZIP or MORE answers with ALL shelters;
+    picking MEN/WOMEN/etc. replaces this session. Offset 0 so a MORE here
+    starts at the first page instead of skipping it.
+    """
+    user_sessions[phone] = UserSession(category="SHELTER", shelter_type="ALL", offset=0)
+
+
 def _advance_session(session: UserSession) -> None:
     session.offset += PAGE_SIZE
     session.timestamp = time.time()
@@ -259,7 +271,8 @@ SHELTER_TYPE_PROMPT = (
     "FAMILY - Families with children\n"
     "YOUTH - Youth and young adults\n"
     "VET - Veterans\n"
-    "ALL - Show all shelters"
+    "ALL - Show all shelters\n\n"
+    "Or reply your ZIP code to see shelters near you."
 )
 
 
@@ -612,6 +625,7 @@ def sms():
         log.info("→ number shortcut %s → %s", body, cat)
         if cat == "SHELTER":
             resp.message(SHELTER_TYPE_PROMPT)
+            _start_shelter_question(from_number)
         else:
             resp.message(build_category_message(cat))
             _set_session(from_number, cat)
@@ -632,6 +646,7 @@ def sms():
         demand_cat = cat
         if cat == "SHELTER":
             resp.message(SHELTER_TYPE_PROMPT)
+            _start_shelter_question(from_number)
         else:
             resp.message(build_category_message(cat))
             _set_session(from_number, cat)
