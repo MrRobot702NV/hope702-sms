@@ -663,6 +663,31 @@ def sms():
     return _reply()
 
 
+def _demand_aggregates(con: sqlite3.Connection, since: Optional[str] = None) -> dict:
+    """Counts by ZIP, by category and by ZIP x category, plus total texts and
+    distinct texters, for all time or for days on/after `since` (YYYY-MM-DD).
+    Pure GROUP BY counts: contact_hash is only ever counted, never returned.
+    The ZIP x category cross-tab keeps the dashboard's category filter
+    meaningful in demand mode ("which ZIP needs what") and carries no more
+    identity than its margins."""
+    when, args = ("", ()) if since is None else (" AND day >= ?", (since,))
+    return {
+        "by_zip": [{"zip": z, "texts": n} for z, n in con.execute(
+            "SELECT zip_code, COUNT(*) FROM demand WHERE zip_code <> ''" + when +
+            " GROUP BY zip_code ORDER BY 2 DESC", args)],
+        "by_category": [{"category": c, "texts": n} for c, n in con.execute(
+            "SELECT category, COUNT(*) FROM demand WHERE category <> ''" + when +
+            " GROUP BY category ORDER BY 2 DESC", args)],
+        "by_zip_category": [{"zip": z, "category": c, "texts": n} for z, c, n in con.execute(
+            "SELECT zip_code, category, COUNT(*) FROM demand"
+            " WHERE zip_code <> '' AND category <> ''" + when +
+            " GROUP BY zip_code, category ORDER BY 3 DESC", args)],
+        "texts": con.execute("SELECT COUNT(*) FROM demand WHERE 1=1" + when, args).fetchone()[0],
+        "people": con.execute(
+            "SELECT COUNT(DISTINCT contact_hash) FROM demand WHERE 1=1" + when, args).fetchone()[0],
+    }
+
+
 @app.route("/api/activity", methods=["GET"])
 def api_activity():
     """Anonymous aggregates only: counts by ZIP, by category, by day.
@@ -685,24 +710,16 @@ def api_activity():
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         week_start = (datetime.now(timezone.utc) - timedelta(days=6)).strftime("%Y-%m-%d")
 
-        by_zip = [{"zip": z, "texts": n} for z, n in con.execute(
-            "SELECT zip_code, COUNT(*) FROM demand WHERE zip_code <> ''"
-            " GROUP BY zip_code ORDER BY 2 DESC")]
-        by_category = [{"category": c, "texts": n} for c, n in con.execute(
-            "SELECT category, COUNT(*) FROM demand WHERE category <> ''"
-            " GROUP BY category ORDER BY 2 DESC")]
+        everything = _demand_aggregates(con)
+        by_zip, by_category = everything["by_zip"], everything["by_category"]
+        by_zip_category = everything["by_zip_category"]
+        # The same breakdowns for the last 7 days (today plus the 6 before), so
+        # the dashboard can show what's happening now, not just the running total.
+        last_7_days = _demand_aggregates(con, since=week_start)
         by_day = [{"day": d, "texts": n} for d, n in con.execute(
             "SELECT day, COUNT(*) FROM demand GROUP BY day ORDER BY day DESC"
             " LIMIT 60")]
-        # ZIP x category, so the dashboard's category filter still means
-        # something in demand mode ("which ZIP needs what"). Still a pure
-        # count — the cross-tab carries no more identity than its margins.
-        by_zip_category = [{"zip": z, "category": c, "texts": n}
-                           for z, c, n in con.execute(
-            "SELECT zip_code, category, COUNT(*) FROM demand"
-            " WHERE zip_code <> '' AND category <> ''"
-            " GROUP BY zip_code, category ORDER BY 3 DESC")]
-        total = con.execute("SELECT COUNT(*) FROM demand").fetchone()[0]
+        total = everything["texts"]
         this_week = con.execute(
             "SELECT COUNT(*) FROM demand WHERE day >= ?", (week_start,)).fetchone()[0]
         today_n = con.execute(
@@ -718,11 +735,13 @@ def api_activity():
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "week_start": week_start,
         "totals": {"all_time": total, "this_week": this_week,
-                   "today": today_n, "people_this_week": people_week},
+                   "today": today_n, "people_this_week": people_week,
+                   "people_all_time": everything["people"]},
         "by_zip": by_zip,
         "by_category": by_category,
         "by_zip_category": by_zip_category,
         "by_day": by_day,
+        "last_7_days": last_7_days,
     }
     # Server-to-server only now, so no CORS header: a browser has no business
     # reading this directly.
